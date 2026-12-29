@@ -308,6 +308,7 @@ export function toSiigoRequest(p: InvoicePayload) {
       price: i.price,
       ...(i.discount ? { discount: i.discount } : {}),
       taxes: i.taxIds.map((id) => ({ id })),
+      ...(i.thirdParty ? { customer: { identification: i.thirdParty.identification, branch_office: i.thirdParty.branchOffice } } : {}),
     })),
     payments: p.payments.map((pm) => ({ id: pm.id, value: pm.value, ...(pm.dueDate ? { due_date: pm.dueDate } : {}) })),
     stamp: { send: p.sendStamp },

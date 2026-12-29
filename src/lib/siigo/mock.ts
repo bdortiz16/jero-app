@@ -9,6 +9,8 @@ const customers: SiigoCustomer[] = [
   { id: "c-1", person_type: "Company", id_type: { code: "31", name: "NIT" }, identification: "900123456", branch_office: 0, name: ["Comercializadora Andina SAS"], active: true, contacts: [{ email: "facturas@andina.co" }], address: { city: { city_name: "Bogotá" } } },
   { id: "c-2", person_type: "Person", id_type: { code: "13", name: "Cédula" }, identification: "1020304050", branch_office: 0, name: ["Laura", "Gómez"], active: true, contacts: [{ email: "laura@example.com" }], address: { city: { city_name: "Medellín" } } },
   { id: "c-3", person_type: "Company", id_type: { code: "31", name: "NIT" }, identification: "800987654", branch_office: 0, name: ["Distribuciones del Pacífico SAS"], active: true, address: { city: { city_name: "Cali" } } },
+  // Mandante del exterior (para probar la facturación por mandato)
+  { id: "c-4", person_type: "Company", id_type: { code: "50", name: "NIT de otro país" }, identification: "99887766000155", branch_office: 0, name: ["MANDANTE EXTERIOR DE PRUEBA LTDA"], active: true, address: { city: { city_name: "São Paulo" } } },
 ];
 
 const products: SiigoProduct[] = [
@@ -85,6 +87,13 @@ export class SiigoMock implements SiigoApi {
     if (!customers.some((c) => c.identification === body.customer.identification)) {
       throw new SiigoError("invalid_reference: El cliente no existe (customer.identification)", 400, {
         Errors: [{ Code: "invalid_reference", Message: "The customer doesn't exist", Params: ["customer.identification"] }],
+      });
+    }
+    // Como Siigo: el tercero de una línea debe existir como cliente.
+    const noThird = body.items.find((i) => i.customer && !customers.some((c) => c.identification === i.customer!.identification));
+    if (noThird) {
+      throw new SiigoError(`invalid_reference: El tercero ${noThird.customer!.identification} no existe (items.customer)`, 400, {
+        Errors: [{ Code: "invalid_reference", Message: "The customer doesn't exist", Params: ["items.customer.identification"] }],
       });
     }
     const unknown = body.items.find((i) => !products.some((p) => p.code === i.code));

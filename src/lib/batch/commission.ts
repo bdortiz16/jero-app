@@ -21,6 +21,17 @@ export type CommissionModelConfig = {
   paymentId: number | null;
   /** Redondear la comisión a pesos enteros. */
   roundToPeso: boolean;
+  /**
+   * Modelo de MANDATO: la factura se emite a nombre del mandante (por ejemplo, una empresa del exterior) y la línea de
+   * ingresos para terceros lleva como "tercero" a quien recibió la plata (su documento). Una factura por
+   * movimiento. null = modelo normal (la factura va a nombre del beneficiario).
+   */
+  mandante?: { identification: string; name: string; shortName: string } | null;
+  /**
+   * Observaciones de la factura, con marcadores {mandante} {beneficiario} {documento} {fecha} {valor}
+   * {cuenta} {fila}. Vacío = el texto estándar del modelo.
+   */
+  observationsTemplate?: string;
 };
 
 export const DEFAULT_COMMISSION_CONFIG: CommissionModelConfig = {

@@ -164,6 +164,7 @@ export async function lookupPayments(doc: string, ip: string): Promise<
       number: schema.invoices.siigoNumber,
       date: schema.invoices.date,
       total: schema.invoices.total,
+      customer: schema.invoices.customerIdentification,
     })
     .from(schema.movements)
     .innerJoin(schema.invoices, eq(schema.invoices.id, schema.movements.invoiceId))
@@ -200,7 +201,7 @@ export async function lookupPayments(doc: string, ip: string): Promise<
       const inv = jeroInvoiceFor(w.company, w.paidAt);
       add(
         inv
-          ? { key: `jero:${inv.id}`, kind: "jero", number: inv.number, date: inv.date, invoiceId: inv.id, invoiceTotal: Number(inv.total) }
+          ? { key: `jero:${inv.id}`, kind: "jero", number: inv.number, date: inv.date, invoiceId: keys.includes(inv.customer) ? inv.id : null, invoiceTotal: Number(inv.total) }
           : { key: "pendiente", kind: "pendiente", number: null, date: null, invoiceId: null, invoiceTotal: null },
         { ...base, amount: cents(pending), full: pending < net - 0.005 ? net : null },
       );

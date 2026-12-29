@@ -1,11 +1,11 @@
 import Link from "next/link";
-import { and, asc, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import { requireUser } from "@/lib/session";
 import { companyAllowed, getSiigoDefaults, noteForCompany } from "@/lib/settings";
 import { getCatalogs, resolveDocumentId, resolveSellerId } from "@/lib/siigo";
 import { activeModel } from "@/lib/movements-emit";
-import { previewCommissionInvoice } from "@/lib/batch/commission";
+import { DEFAULT_COMMISSION_CONFIG, previewCommissionInvoice, type CommissionModelConfig } from "@/lib/batch/commission";
 import { rowsOf } from "@/lib/batch/process";
 import { movementOrder, movementWhere } from "@/lib/movement-filters";
 import { money, round2 } from "@/lib/format";
@@ -55,6 +55,11 @@ export default async function MovimientosPage({
   // Se muestra la emisión en curso, o la última si terminó hace menos de 12 horas.
   const showJob = job && (job.status === "running" || Date.now() - new Date(job.finishedAt ?? job.createdAt).getTime() < 12 * 3600_000);
   const jobView = showJob ? (({ itemIds: _i, ...rest }) => ({ ...rest, stalled: isStalled(job) }))(job) : null;
+  // Los movimientos de mandato se facturan con su propio modelo (a nombre del mandante), no con el activo.
+  const mandateModels = new Map(
+    (await paso("modelos de mandato", db.select().from(schema.businessModels).where(eq(schema.businessModels.type, "mandato"))))
+      .map((x) => [x.id, { ...x, cfg: { ...DEFAULT_COMMISSION_CONFIG, ...(x.config as Partial<CommissionModelConfig>) } }]),
+  );
   const ivaPct = catalogs?.taxes.find((t) => t.id === model?.cfg.ivaTaxId)?.percentage ?? 19;
   const retTax = catalogs?.taxes.find((t) => t.id === model?.cfg.retentionTaxId);
   const canEmit = user.role !== "USUARIO";
@@ -113,7 +118,7 @@ export default async function MovimientosPage({
         </div>
       )}
 
-      {canEmit && model && <BulkEmit filters={{ q, empresa, min, max, orden }} initialJob={jobView} />}
+      {canEmit && (model || mandateModels.size > 0) && <BulkEmit filters={{ q, empresa, min, max, orden }} initialJob={jobView} />}
 
       <form className="mb-4 flex flex-wrap gap-2">
         <input name="q" defaultValue={q} className="input max-w-xs" placeholder="Buscar cliente o identificación…" title="Puedes buscar varios a la vez separándolos con ;" />
@@ -161,9 +166,12 @@ export default async function MovimientosPage({
           <tbody>
             {rows.slice(0, PAGE).map((m) => {
               const amount = Number(m.amount);
-              const applyRet = m.personType === "Company" && retTax;
-              const pv = model ? previewCommissionInvoice(amount, model.cfg, ivaPct, applyRet ? Number(retTax.percentage) : null) : null;
-              const otherCompany = !companyAllowed(m.company, defaults.issuerCompanies);
+              const rowModel = m.modelId ? mandateModels.get(m.modelId) ?? null : model;
+              const mandante = m.modelId ? rowModel?.cfg.mandante ?? null : null;
+              const rowIva = catalogs?.taxes.find((t) => t.id === rowModel?.cfg.ivaTaxId)?.percentage ?? ivaPct;
+              const applyRet = !mandante && m.personType === "Company" && retTax;
+              const pv = rowModel ? previewCommissionInvoice(amount, rowModel.cfg, rowIva, applyRet ? Number(retTax.percentage) : null) : null;
+              const otherCompany = !m.modelId && !companyAllowed(m.company, defaults.issuerCompanies);
               return (
                 <ClickableRow key={m.id} href={href(page, { ver: String(m.id) })} selected={ver === String(m.id)}>
                   <td className="text-slate-400">{m.rowNumber ?? ""}</td>
@@ -188,7 +196,7 @@ export default async function MovimientosPage({
                     )}
                   </td>
                   <td className="text-right">
-                    {canEmit && model && (m.status === "pendiente" || m.status === "error") && (
+                    {canEmit && rowModel && (m.status === "pendiente" || m.status === "error") && (
                       otherCompany ? (
                         <span className="text-xs text-slate-400">Factura {m.company}</span>
                       ) : (
@@ -197,7 +205,7 @@ export default async function MovimientosPage({
                           action={emitMovementAction.bind(null, m.id, {})}
                           confirmTitle="Emitir factura en Siigo"
                           confirmLabel="Emitir factura"
-                          confirm={<EmitSummary m={m} amount={amount} pv={pv!} ivaPct={ivaPct} pct={model.cfg.defaultPct} ivaIncluded={model.cfg.ivaIncluded} retentionName={applyRet ? retTax.name : null} retentionMissing={m.personType === "Company" && !retTax} note={noteForCompany(m.company, defaults.companyNotes)} />}
+                          confirm={<EmitSummary m={m} amount={amount} pv={pv!} ivaPct={rowIva} pct={rowModel.cfg.defaultPct} ivaIncluded={rowModel.cfg.ivaIncluded} retentionName={applyRet ? retTax.name : null} retentionMissing={!mandante && m.personType === "Company" && !retTax} note={mandante ? null : noteForCompany(m.company, defaults.companyNotes)} mandante={mandante} thirdPartyDescription={rowModel.cfg.thirdPartyDescription} />}
                         >
                           {m.status === "error" ? "Reintentar" : "Emitir factura"}
                         </ActionButton>
@@ -234,6 +242,8 @@ function EmitSummary({
   retentionName,
   retentionMissing,
   note,
+  mandante,
+  thirdPartyDescription,
 }: {
   m: { customerName: string; identificationRaw: string; company: string; personType: string };
   amount: number;
@@ -244,21 +254,32 @@ function EmitSummary({
   retentionName: string | null;
   retentionMissing: boolean;
   note?: string | null;
+  mandante?: { identification: string; name: string } | null;
+  thirdPartyDescription?: string;
 }) {
   const rows: [string, string][] = [
-    ["Operación recibida para terceros (02)", money(amount)],
+    [mandante ? `${thirdPartyDescription ?? "Ingresos de terceros"} · tercero ${m.identificationRaw}` : "Operación recibida para terceros (02)", money(amount)],
     [`Comisión ${pct}% (01) · base sin IVA`, money(pv.base)],
     [`IVA ${ivaPct}% de la comisión`, money(pv.iva)],
     ...(retentionName ? ([[`${retentionName} (sobre ${money(pv.base)})`, `− ${money(pv.retention)}`]] as [string, string][]) : []),
   ];
   return (
     <div className="space-y-3">
-      <div>
-        <div className="font-medium text-slate-900">{m.customerName}</div>
-        <div className="text-xs text-slate-500">
-          {m.identificationRaw} · {m.personType === "Company" ? "Persona jurídica" : "Persona natural"} · {m.company}
+      {mandante ? (
+        <div>
+          <div className="font-medium text-slate-900">Factura a {mandante.name}</div>
+          <div className="text-xs text-slate-500">
+            {mandante.identification} · mandato · tercero de la línea: {m.customerName || "(sin nombre)"} ({m.identificationRaw})
+          </div>
         </div>
-      </div>
+      ) : (
+        <div>
+          <div className="font-medium text-slate-900">{m.customerName}</div>
+          <div className="text-xs text-slate-500">
+            {m.identificationRaw} · {m.personType === "Company" ? "Persona jurídica" : "Persona natural"} · {m.company}
+          </div>
+        </div>
+      )}
       {ivaIncluded && <p className="text-xs text-slate-500">Comisión con IVA incluido: {money(pv.commission)} = base {money(pv.base)} + IVA {money(pv.iva)}.</p>}
       <SummaryTable rows={rows} total={["Total a pagar", money(pv.total)]} />
       {retentionMissing && (
@@ -267,7 +288,7 @@ function EmitSummary({
         </p>
       )}
       <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700">
-        <b>Descripción:</b> Operación recibida para terceros - {m.customerName}
+        <b>Descripción:</b> {mandante ? `${thirdPartyDescription} (tercero ${m.identificationRaw})` : `Operación recibida para terceros - ${m.customerName}`}
         {note && <><br /><b>Observaciones:</b> {note}</>}
       </p>
       <p className="text-xs text-slate-500">La factura se crea en Siigo y se envía a la DIAN. Esta acción no se puede deshacer desde Jero.</p>

@@ -101,6 +101,8 @@ export type InvoiceItem = {
   price: number;
   discount: number;
   taxIds: number[];
+  /** Tercero de la línea (Siigo "Manejar terceros por ítem"): en mandato, quien recibió la plata. */
+  thirdParty?: { identification: string; branchOffice: number };
 };
 
 export type InvoicePayload = {
@@ -191,6 +193,10 @@ export const movements = pgTable(
     status: text("status").notNull().default("pendiente"),
     error: text("error"),
     invoiceId: integer("invoice_id").references(() => invoices.id),
+    // Modelo con que se factura este movimiento (mandato); null = el modelo activo
+    modelId: integer("model_id").references(() => businessModels.id),
+    // Datos del archivo que van en las observaciones (ej. "Cuenta C3 · Fila 4980")
+    notes: text("notes"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

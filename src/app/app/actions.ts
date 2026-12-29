@@ -396,13 +396,31 @@ export async function saveCommissionModel(_: ActionState, fd: FormData): Promise
     paymentId: num("paymentId"),
     roundToPeso: fd.get("roundToPeso") === "on",
   };
+  // Modelo de mandato: factura a nombre del mandante, con el beneficiario como tercero de la línea.
+  const mandanteId = text("mandanteId").replace(/[^\dA-Za-z]/g, "");
+  const mandanteName = text("mandanteName");
+  if (mandanteId || mandanteName) {
+    if (!mandanteId || !mandanteName) return { error: "Escribe la identificación y el nombre del mandante (los dos)" };
+    config.mandante = {
+      identification: mandanteId,
+      name: mandanteName.slice(0, 160),
+      shortName: (text("mandanteShort") || mandanteName.split(/\s+/)[0]).toUpperCase().slice(0, 30),
+    };
+    config.observationsTemplate = text("observationsTemplate").slice(0, 2000);
+  } else {
+    config.mandante = null;
+  }
   if (!name) return { error: "Escribe un nombre para el modelo" };
   if (!config.thirdPartyCode || !config.commissionCode) return { error: "Indica los códigos de producto de terceros y de comisión" };
   if (!config.ivaTaxId) return { error: "Selecciona el IVA de la comisión" };
   if (config.defaultPct < 0 || config.defaultPct > 100) return { error: "% de comisión inválido" };
   const db = await getDb();
+  const type = config.mandante ? "mandato" : "commission";
   if (id) {
-    await db.update(schema.businessModels).set({ name, config }).where(eq(schema.businessModels.id, id));
+    // Un modelo de mandato nunca queda como el activo (se usa solo con sus propias importaciones).
+    await db.update(schema.businessModels).set({ name, config, type, ...(config.mandante ? { active: false } : {}) }).where(eq(schema.businessModels.id, id));
+  } else if (config.mandante) {
+    await db.insert(schema.businessModels).values({ name, type, config, active: false });
   } else {
     // Si ya hay un modelo activo, el nuevo queda inactivo (solo uno puede estar activo).
     const activeExists = await db.query.businessModels.findFirst({ where: eq(schema.businessModels.active, true) });
@@ -419,6 +437,10 @@ export async function saveCommissionModel(_: ActionState, fd: FormData): Promise
 export async function toggleModel(id: number, active: boolean): Promise<ActionState> {
   const user = await requireAdmin();
   const db = await getDb();
+  const target = await db.query.businessModels.findFirst({ where: eq(schema.businessModels.id, id) });
+  if (active && target?.type === "mandato") {
+    return { error: "Los modelos de mandato no se activan: se usan con los movimientos que importas en Facturación por mandato." };
+  }
   await db.transaction(async (tx) => {
     if (active) await tx.update(schema.businessModels).set({ active: false }).where(ne(schema.businessModels.id, id));
     await tx.update(schema.businessModels).set({ active }).where(eq(schema.businessModels.id, id));
@@ -435,6 +457,8 @@ export async function deleteModel(id: number): Promise<ActionState> {
   const db = await getDb();
   const used = await db.query.invoiceBatches.findFirst({ where: eq(schema.invoiceBatches.modelId, id) });
   if (used) return { error: "No se puede eliminar: ya se usó en lotes de facturación. Desactívalo." };
+  const usedByMovement = await db.query.movements.findFirst({ where: eq(schema.movements.modelId, id) });
+  if (usedByMovement) return { error: "No se puede eliminar: tiene movimientos de mandato importados." };
   await db.delete(schema.businessModels).where(eq(schema.businessModels.id, id));
   await audit(user, "model.delete", { id });
   revalidatePath("/app/modelos");
@@ -748,4 +772,77 @@ export async function updateCreditNoteRequest(_: ActionState, fd: FormData): Pro
   await audit(user, "credit_note.update", { id, status, file: Boolean(set.creditNoteFile) });
   revalidatePath("/app/notas-credito");
   return { ok: status === "aprobada" ? "Guardado: el cliente ya ve la nota crédito al consultar" : "Guardado" };
+}
+
+/**
+ * Carga un bloque de retiros de mandato: cada fila queda como un movimiento independiente, ligado al
+ * modelo de mandato (que pone al mandante como cliente y al beneficiario como tercero de la línea).
+ */
+export async function importMandateChunk(input: {
+  modelId: number;
+  importId: number | null;
+  fileName: string;
+  total: number;
+  rows: import("@/lib/mandate-import").MandateRowDTO[];
+}): Promise<{ importId?: number; inserted?: number; error?: string }> {
+  const user = await requireEditor();
+  if (!Array.isArray(input.rows) || input.rows.length > 1000) return { error: "Bloque inválido" };
+  try {
+    const db = await getDb();
+    const model = await db.query.businessModels.findFirst({ where: eq(schema.businessModels.id, Number(input.modelId)) });
+    const mandante = (model?.config as Partial<CommissionModelConfig> | undefined)?.mandante;
+    if (!model || !mandante?.identification) return { error: "Elige un modelo de mandato válido" };
+    let importId = input.importId;
+    if (!importId) {
+      const [imp] = await db
+        .insert(schema.movementImports)
+        .values({ fileName: input.fileName.slice(0, 200), rowCount: input.total, createdBy: user.id })
+        .returning({ id: schema.movementImports.id });
+      importId = imp.id;
+      await audit(user, "mandate.import", { file: input.fileName, rows: input.total, modelId: model.id });
+    }
+    const values = input.rows.map((r) => ({
+      importId: importId!,
+      rowNumber: r.fila,
+      company: mandante.shortName || "MANDATO",
+      customerName: r.beneficiary.slice(0, 250),
+      identificationRaw: r.identificationRaw,
+      identification: r.identification,
+      checkDigit: r.checkDigit,
+      personType: r.personType,
+      withdrawals: 1,
+      dateFrom: new Date(r.paidAt),
+      dateTo: new Date(r.paidAt),
+      amount: Number(r.amount).toFixed(2),
+      modelId: model.id,
+      notes: [r.account && `Cuenta ${r.account}`, r.fila && `Fila ${r.fila}`].filter(Boolean).join(" · ") || null,
+    }));
+    // Si el retiro ya estaba cargado sin nombre y ahora el archivo lo trae, se completa (para poder crear
+    // al tercero en Siigo); lo demás de un retiro ya cargado no se toca.
+    const M = schema.movements;
+    const inserted = values.length
+      ? (
+          await db
+            .insert(M)
+            .values(values)
+            .onConflictDoUpdate({
+              target: [M.company, M.identificationRaw, M.dateFrom, M.dateTo, M.amount],
+              set: { customerName: sql`excluded.customer_name` },
+              setWhere: sql`${M.customerName} = '' and excluded.customer_name <> '' and ${M.status} <> 'facturado'`,
+            })
+            .returning({ id: M.id })
+        ).length
+      : 0;
+    if (inserted) {
+      await db
+        .update(schema.movementImports)
+        .set({ newCount: sql`${schema.movementImports.newCount} + ${inserted}` })
+        .where(eq(schema.movementImports.id, importId));
+    }
+    revalidatePath("/app/mandato");
+    revalidatePath("/app/movimientos");
+    return { importId, inserted };
+  } catch (e) {
+    return { error: errMsg(e) };
+  }
 }

@@ -53,7 +53,7 @@ export async function InvoiceDetail({ id, inPanel = false }: { id: number; inPan
               {p.items.map((it, i) => (
                 <tr key={i}>
                   <td className="font-mono text-xs">{it.code}</td>
-                  <td className={inPanel ? "min-w-56" : ""}>{it.description ?? ""}</td>
+                  <td className={inPanel ? "min-w-56" : ""}>{it.description ?? ""}{it.thirdParty && <div className="text-xs text-slate-500">Tercero: {it.thirdParty.identification}</div>}</td>
                   {!inPanel && <td className="text-right tabular-nums">{it.quantity}</td>}
                   <td className="whitespace-nowrap text-right tabular-nums">{money(inPanel ? round2(it.quantity * it.price - it.discount) : it.price)}</td>
                   {!inPanel && <td className="text-right tabular-nums">{it.discount ? money(it.discount) : "—"}</td>}

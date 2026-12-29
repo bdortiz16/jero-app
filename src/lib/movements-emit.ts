@@ -24,6 +24,25 @@ export async function activeModel() {
   return { ...model, cfg: { ...DEFAULT_COMMISSION_CONFIG, ...(model.config as Partial<CommissionModelConfig>) } };
 }
 
+/** Un modelo por id (para movimientos de mandato, que se facturan con su propio modelo). */
+export async function modelById(id: number) {
+  const db = await getDb();
+  const model = await db.query.businessModels.findFirst({ where: eq(schema.businessModels.id, id) });
+  if (!model) return null;
+  return { ...model, cfg: { ...DEFAULT_COMMISSION_CONFIG, ...(model.config as Partial<CommissionModelConfig>) } };
+}
+
+export const MANDATE_OBSERVATIONS =
+  "Factura en desarrollo del contrato de mandato con {mandante}. Ítem 1: ingresos recibidos para terceros por cuenta del mandante; no constituyen ingreso propio (art. 29 ET). Ítem 2: comisión por intermediación en recaudo y dispersión de pagos, gravada con IVA. · Pago a {beneficiario} ({documento}) del {fecha} · {cuenta}";
+
+/** Las observaciones de una factura de mandato, con los marcadores reemplazados. */
+export function mandateObservations(template: string | undefined, v: Record<string, string>) {
+  return (template?.trim() || MANDATE_OBSERVATIONS)
+    .replace(/\{(\w+)\}/g, (_, k: string) => v[k] ?? "")
+    .replace(/\s+·\s*$/, "")
+    .slice(0, 4000);
+}
+
 /** Busca el cliente en Siigo y, si no existe, lo crea con los datos del movimiento. */
 async function ensureCustomer(siigo: SiigoApi, m: Movement, defaults: SiigoDefaults) {
   const db = await getDb();
@@ -91,32 +110,59 @@ export async function emitMovement(movementId: number, userId: string): Promise<
 
   try {
     const defaults = await getSiigoDefaults();
-    if (!companyAllowed(m.company, defaults.issuerCompanies)) {
+    // Un movimiento de mandato se factura con su propio modelo (no con el activo) y siempre a nombre del
+    // mandante: la lista de empresas habilitadas de Movimientos no aplica.
+    const model = m.modelId ? await modelById(m.modelId) : await activeModel();
+    if (!model) throw await fail(m.modelId ? "El modelo de mandato de este movimiento ya no existe." : "No hay un modelo de negocio activo. Créalo en Modelos de negocio.");
+    const mandante = model.cfg.mandante?.identification ? model.cfg.mandante : null;
+    if (!mandante && !companyAllowed(m.company, defaults.issuerCompanies)) {
       throw await fail(`Los movimientos de "${m.company}" no están habilitados para esta conexión de Siigo (Conexión Siigo → Movimientos).`);
     }
-    const model = await activeModel();
-    if (!model) throw await fail("No hay un modelo de negocio activo. Créalo en Modelos de negocio.");
     const catalogs = await getCatalogs();
     const iva = catalogs?.taxes.find((t) => t.id === model.cfg.ivaTaxId);
     if (!iva) throw await fail(`El modelo "${model.name}" no tiene un IVA válido.`);
 
     const siigo = await getSiigo();
     let customer;
-    try {
-      customer = await ensureCustomer(siigo, m, defaults);
-    } catch (e) {
-      throw await fail(`No se pudo crear el cliente en Siigo: ${(e as Error).message}`);
+    if (mandante) {
+      // MANDATO: el cliente de la factura es el mandante (debe existir en Siigo) y el beneficiario va como
+      // tercero de la línea de ingresos para terceros (también debe existir en Siigo: si no está, se crea).
+      const mc = await siigo.findCustomer(mandante.identification).catch(() => null);
+      if (!mc) throw await fail(`El mandante ${mandante.name} (${mandante.identification}) no existe como cliente en Siigo. Créalo en Siigo Nube y vuelve a emitir.`);
+      try {
+        const existing = await siigo.findCustomer(m.identification);
+        if (!existing && !m.customerName.trim()) {
+          throw new Error(`Falta el nombre del beneficiario ${m.identification}: no existe en Siigo y sin nombre no se puede crear. Complétalo en el archivo y vuelve a cargarlo (se actualiza el nombre), o créalo en Siigo.`);
+        }
+        await ensureCustomer(siigo, m, defaults);
+      } catch (e) {
+        throw await fail(`Tercero ${m.identification}: ${(e as Error).message}`);
+      }
+      customer = {
+        name: (mc.commercial_name || mc.name.join(" ")).trim() || mandante.name,
+        identification: mc.identification,
+        personType: mc.person_type ?? "Company",
+        idType: mc.id_type?.code ?? "",
+      };
+    } else {
+      try {
+        customer = await ensureCustomer(siigo, m, defaults);
+      } catch (e) {
+        throw await fail(`No se pudo crear el cliente en Siigo: ${(e as Error).message}`);
+      }
     }
+    const invoiceCustomerId = mandante ? customer.identification : m.identification;
 
     const today = todayBogota();
     const exp = expandCommissionRows(
-      [{ cliente_nit: m.identification, valor_dispersado: Number(m.amount), fecha: today, id_operacion: `MOV-${m.id}` }],
+      [{ cliente_nit: invoiceCustomerId, valor_dispersado: Number(m.amount), fecha: today, id_operacion: `MOV-${m.id}` }],
       model.cfg,
       {
         pct: model.cfg.defaultPct,
         ivaPct: iva.percentage,
         today,
-        isColombianCompany: () => customer.personType === "Company" && customer.idType === "31",
+        // El mandante del exterior (NIT extranjero) no lleva retención.
+        isColombianCompany: () => customer.personType === "Company" && customer.idType === "31" && /^\d{9}$/.test(customer.identification),
       },
     );
     const { invoices, errors } = buildInvoices(exp.rows, {
@@ -124,28 +170,50 @@ export async function emitMovement(movementId: number, userId: string): Promise<
       taxes: catalogs?.taxes ?? [],
       paymentTypes: catalogs?.paymentTypes ?? [],
       productTaxes: new Map(),
-      customers: new Map([[m.identification, customer.name]]),
+      customers: new Map([[invoiceCustomerId, customer.name]]),
       today,
     });
     const built = invoices[0];
     if (!built) throw await fail([...exp.errors, ...errors].map((e) => e.message).join(" · ") || "No se pudo armar la factura");
-    // Descripción del ítem de terceros: "Operación recibida para terceros - NOMBRE DEL CLIENTE".
     const third = built.payload.items.find((i) => i.code === model.cfg.thirdPartyCode) ?? built.payload.items[0];
-    third.description = `${THIRD_PARTY_TEXT} - ${m.customerName}`.slice(0, 250);
+    if (mandante) {
+      // Ítem de terceros a nombre de quien recibió la plata (Id. Tercero en la factura).
+      third.description = model.cfg.thirdPartyDescription;
+      third.thirdParty = { identification: m.identification, branchOffice: 0 };
+      // La comisión con su nombre tal cual (como en la factura de ejemplo del mandato).
+      const fee = built.payload.items.find((i) => i !== third);
+      if (fee) fee.description = model.cfg.commissionDescription;
+    } else {
+      // Descripción del ítem de terceros: "Operación recibida para terceros - NOMBRE DEL CLIENTE".
+      third.description = `${THIRD_PARTY_TEXT} - ${m.customerName}`.slice(0, 250);
+    }
     // Observaciones: la leyenda de la empresa (ej. contrato de mandato KAUPALOKI–JERO) y el detalle de los retiros.
-    const note = noteForCompany(m.company, defaults.companyNotes);
-    built.payload.observations =
-      (note ? `${note} ` : "") +
-      `${m.company} · Retiros del ${day(m.dateFrom)} al ${day(m.dateTo)}` +
-      (m.withdrawals ? ` (${m.withdrawals} retiros)` : "") +
-      ` · Movimiento ${m.rowNumber ?? m.id}`;
+    if (mandante) {
+      const when = m.dateFrom ? m.dateFrom.toLocaleString("es-CO", { timeZone: "America/Bogota", dateStyle: "short", timeStyle: "short" }) : "";
+      built.payload.observations = mandateObservations(model.cfg.observationsTemplate, {
+        mandante: mandante.name,
+        beneficiario: m.customerName || m.identificationRaw,
+        documento: m.identificationRaw,
+        fecha: when,
+        valor: Number(m.amount).toLocaleString("es-CO"),
+        cuenta: m.notes ?? "",
+        fila: String(m.rowNumber ?? m.id),
+      });
+    } else {
+      const note = noteForCompany(m.company, defaults.companyNotes);
+      built.payload.observations =
+        (note ? `${note} ` : "") +
+        `${m.company} · Retiros del ${day(m.dateFrom)} al ${day(m.dateTo)}` +
+        (m.withdrawals ? ` (${m.withdrawals} retiros)` : "") +
+        ` · Movimiento ${m.rowNumber ?? m.id}`;
+    }
 
     const [inv] = await db
       .insert(schema.invoices)
       .values({
         reference: built.reference,
         date: built.payload.date,
-        customerIdentification: m.identification,
+        customerIdentification: invoiceCustomerId,
         customerName: customer.name,
         payload: built.payload,
         subtotal: built.subtotal.toFixed(2),
@@ -179,6 +247,11 @@ export async function emitMovement(movementId: number, userId: string): Promise<
     } catch (e) {
       const msg = (e as Error).message;
       await db.update(schema.invoices).set({ status: "error", error: msg.slice(0, 2000) }).where(eq(schema.invoices.id, inv.id));
+      // Siigo responde "document_settings · stamp.send" (que parece otro problema) cuando el comprobante no
+      // tiene «Manejar terceros por ítem» y la factura trae tercero en una línea (visto en Lincoin).
+      if (mandante && /document_settings|stamp\.send/i.test(msg)) {
+        throw await fail(`El comprobante de factura de Siigo no tiene activo «Manejar terceros por ítem», que la factura de mandato necesita para poner el tercero en la línea. Actívalo en Siigo Nube (Configuración → Comprobantes → factura electrónica) y vuelve a emitir. Detalle: ${msg}`);
+      }
       throw await fail(`Siigo rechazó la factura: ${msg}`);
     }
   } catch (e) {

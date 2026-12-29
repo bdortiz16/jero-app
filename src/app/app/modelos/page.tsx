@@ -10,6 +10,7 @@ import { SummaryTable } from "@/components/modal";
 import { money } from "@/lib/format";
 import { ActionButton, ActionForm, Submit } from "@/components/forms";
 import { deleteModel, saveCommissionModel, syncAllFromSiigo, toggleModel } from "../actions";
+import { MANDATE_OBSERVATIONS } from "@/lib/movements-emit";
 
 export const metadata = { title: "Modelos de negocio" };
 
@@ -26,13 +27,29 @@ export default async function ModelosPage({ searchParams }: { searchParams: Prom
   ]);
   const isAdmin = user.role === "ADMIN";
   const editing = models.find((m) => String(m.id) === editar);
-  const cfg = { ...DEFAULT_COMMISSION_CONFIG, ...((editing?.config ?? {}) as Partial<CommissionModelConfig>) };
+  // "Nuevo modelo de mandato": arranca con comisión 0,6 % con IVA incluido y sin retención (mandante del exterior).
+  const nuevoMandato = !editing && nuevo === "mandato";
+  const cfg: CommissionModelConfig = {
+    ...DEFAULT_COMMISSION_CONFIG,
+    ...(nuevoMandato
+      ? {
+          thirdPartyDescription: "Ingresos de Terceros",
+          ivaIncluded: true,
+          defaultPct: 0.6,
+          retentionTaxId: null,
+        }
+      : {}),
+    ...((editing?.config ?? {}) as Partial<CommissionModelConfig>),
+  };
+  const isMandate = Boolean(cfg.mandante?.identification) || nuevoMandato;
   const taxes = catalogs?.taxes ?? [];
   const ivas = taxes.filter((t) => /iva/i.test(t.type) && !/rete/i.test(t.type));
   const retentions = taxes.filter((t) => /rete/i.test(t.type));
   const suggestedIva = cfg.ivaTaxId || ivas.find((t) => t.percentage === 19)?.id || 0;
-  const suggestedRet =
-    cfg.retentionTaxId ??
+  // Mandato con un mandante del exterior: sin retención por defecto.
+  const suggestedRet = nuevoMandato
+    ? null
+    : cfg.retentionTaxId ??
     (retentions.find((t) => /comisi/i.test(t.name) && Number(t.percentage) === 11) ??
       retentions.find((t) => /comisi/i.test(t.name)) ??
       retentions.find((t) => /fuente/i.test(`${t.type} ${t.name}`) && Number(t.percentage) === 11))?.id ??
@@ -49,7 +66,14 @@ export default async function ModelosPage({ searchParams }: { searchParams: Prom
       <PageHeader
         title="Modelos de negocio"
         description="Plantillas que convierten tus archivos en facturas. Solo un modelo puede estar activo: es el que se usa al emitir (individual o masivo)."
-        actions={isAdmin && <Link href="/app/modelos?nuevo=1" scroll={false} className="btn-primary">+ Nuevo modelo</Link>}
+        actions={
+          isAdmin && (
+            <>
+              <Link href="/app/modelos?nuevo=mandato" scroll={false} className="btn-secondary">+ Modelo de mandato</Link>
+              <Link href="/app/modelos?nuevo=1" scroll={false} className="btn-primary">+ Nuevo modelo</Link>
+            </>
+          )
+        }
       />
       {models.length > 0 && !models.some((m) => m.active) && (
         <div className="mb-4"><Alert kind="warning">No hay ningún modelo activo: activa uno para poder emitir facturas de movimientos.</Alert></div>
@@ -63,12 +87,17 @@ export default async function ModelosPage({ searchParams }: { searchParams: Prom
               const c = { ...DEFAULT_COMMISSION_CONFIG, ...(m.config as Partial<CommissionModelConfig>) };
               return (
                 <ClickableRow key={m.id} href={`/app/modelos?editar=${m.id}`} selected={editing?.id === m.id}>
-                  <td className="font-medium text-brand-700">{m.name}<div className="text-xs text-slate-500">Pagos a terceros + comisión</div></td>
+                  <td className="font-medium text-brand-700">
+                    {m.name}
+                    <div className="text-xs text-slate-500">{c.mandante ? `Mandato · factura a ${c.mandante.shortName}, tercero por ítem` : "Pagos a terceros + comisión"}</div>
+                  </td>
                   <td className="text-xs">{c.thirdPartyCode} · {c.thirdPartyDescription}<br />{c.commissionCode} · {c.commissionDescription}</td>
                   <td>{c.defaultPct}% {c.ivaIncluded ? "(IVA incluido)" : "+ IVA"}</td>
                   <td className="text-xs">{taxName(c.ivaTaxId)}{c.retentionTaxId ? <><br />{taxName(c.retentionTaxId)} (solo persona jurídica)</> : null}</td>
                   <td>
-                    {m.active ? (
+                    {c.mandante ? (
+                      <span className="inline-flex rounded-full bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-800">Mandato · se usa en sus importaciones</span>
+                    ) : m.active ? (
                       <span className="inline-flex rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800">Activo · se usa al emitir</span>
                     ) : (
                       <span className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">Inactivo</span>
@@ -78,7 +107,9 @@ export default async function ModelosPage({ searchParams }: { searchParams: Prom
                     {isAdmin && (
                       <>
                         <Link className="btn-secondary mr-2 py-1" href={`/app/modelos?editar=${m.id}`} scroll={false}>Ver / editar</Link>
-                        {m.active ? (
+                        {c.mandante ? (
+                          <Link className="btn-primary py-1" href="/app/mandato">Importar y emitir</Link>
+                        ) : m.active ? (
                           <ActionButton className="btn-secondary py-1" action={toggleModel.bind(null, m.id, false)} confirmTitle="Desactivar modelo" confirmLabel="Desactivar" confirm="Sin un modelo activo no se podrán emitir facturas de movimientos.">
                             Desactivar
                           </ActionButton>
@@ -118,7 +149,7 @@ export default async function ModelosPage({ searchParams }: { searchParams: Prom
           )}
         {isAdmin && (
         <div className="card">
-          <h2 className="mb-1 font-semibold">{editing ? `Editar: ${editing.name}` : "Nuevo modelo: pagos a terceros + comisión"}</h2>
+          <h2 className="mb-1 font-semibold">{editing ? `Editar: ${editing.name}` : isMandate ? "Nuevo modelo de mandato" : "Nuevo modelo: pagos a terceros + comisión"}</h2>
           <p className="mb-4 text-sm text-slate-500">
             Cada operación del archivo genera una factura con dos ítems: el valor dispersado como <b>ingreso de terceros</b> (sin impuestos)
             y la <b>comisión</b> con IVA; la retención en la fuente solo se aplica a personas jurídicas colombianas (NIT).
@@ -138,7 +169,7 @@ export default async function ModelosPage({ searchParams }: { searchParams: Prom
             {editing && <input type="hidden" name="id" value={editing.id} />}
             <div className="sm:col-span-2">
               <label className="label" htmlFor="name">Nombre del modelo</label>
-              <input id="name" name="name" required className="input" defaultValue={editing?.name ?? "Dispersión de pagos + comisión"} />
+              <input id="name" name="name" required className="input" defaultValue={editing?.name ?? (isMandate ? "Mandato · tercero por ítem" : "Dispersión de pagos + comisión")} />
             </div>
             <div>
               <label className="label" htmlFor="thirdPartyCode">Producto de terceros (ítem sin impuestos)</label>
@@ -187,6 +218,33 @@ export default async function ModelosPage({ searchParams }: { searchParams: Prom
             <label className="flex items-center gap-2 text-sm sm:col-span-2">
               <input type="checkbox" name="roundToPeso" defaultChecked={cfg.roundToPeso} /> Redondear la comisión a pesos enteros
             </label>
+            {isMandate && (
+              <fieldset className="grid gap-3 rounded-lg border border-violet-200 bg-violet-50/50 p-4 sm:col-span-2 sm:grid-cols-2">
+                <legend className="px-1 text-sm font-semibold text-violet-900">Mandato: la factura va a nombre del mandante</legend>
+                <p className="text-xs text-slate-600 sm:col-span-2">
+                  Cada movimiento importado sale en <b>su propia factura</b> a nombre del mandante, y la línea de ingresos para terceros lleva como
+                  tercero el documento de quien recibió la plata. En Siigo el comprobante debe tener activo «Manejar terceros por ítem» y el mandante
+                  debe existir como cliente.
+                </p>
+                <div>
+                  <label className="label" htmlFor="mandanteId">Identificación del mandante</label>
+                  <input id="mandanteId" name="mandanteId" className="input" defaultValue={cfg.mandante?.identification ?? ""} placeholder="NIT o identificación del mandante" />
+                </div>
+                <div>
+                  <label className="label" htmlFor="mandanteShort">Nombre corto (para filtrar)</label>
+                  <input id="mandanteShort" name="mandanteShort" className="input" defaultValue={cfg.mandante?.shortName ?? ""} placeholder="Ej. MANDANTE" />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="label" htmlFor="mandanteName">Razón social del mandante</label>
+                  <input id="mandanteName" name="mandanteName" className="input" defaultValue={cfg.mandante?.name ?? ""} />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="label" htmlFor="observationsTemplate">Observaciones de la factura</label>
+                  <textarea id="observationsTemplate" name="observationsTemplate" className="input min-h-[90px] text-xs" defaultValue={cfg.observationsTemplate ?? ""} placeholder={MANDATE_OBSERVATIONS} />
+                  <p className="mt-1 text-xs text-slate-500">Vacío = el texto de ejemplo. Marcadores: {"{mandante} {beneficiario} {documento} {fecha} {valor} {cuenta} {fila}"}.</p>
+                </div>
+              </fieldset>
+            )}
             <div className="flex gap-2 sm:col-span-2">
               <Submit>{editing ? "Guardar cambios" : "Crear modelo"}</Submit>
               <Link href="/app/modelos" scroll={false} className="btn-secondary">Cerrar</Link>

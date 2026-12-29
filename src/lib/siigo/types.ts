@@ -113,6 +113,8 @@ export type SiigoInvoiceRequest = {
     price: number;
     discount?: number;
     taxes?: { id: number }[];
+    /** Tercero de la línea (requiere "Manejar terceros por ítem" en el comprobante). */
+    customer?: { identification: string; branch_office: number };
   }[];
   payments: { id: number; value: number; due_date?: string }[];
   stamp?: { send: boolean };
