@@ -110,10 +110,14 @@ export default async function MovimientosPage({
       {canEmit && (
         <div className="card mb-6">
           <h2 className="mb-3 font-semibold">Cargar archivo de movimientos</h2>
-          <ImportMovementsForm />
+          <ImportMovementsForm
+            mandateModels={[...mandateModels.values()]
+              .filter((x) => x.cfg.mandante?.identification)
+              .map((x) => ({ id: x.id, name: x.name, shortName: x.cfg.mandante!.shortName }))}
+          />
           <p className="mt-2 text-xs text-slate-500">
             Formato "Facturas por emitir": #, Empresa que factura, Cliente (beneficiario), Identificación, # retiros, Desde, Hasta, Valor a facturar.
-            Si vuelves a subir el mismo archivo, los movimientos repetidos se ignoran.
+            Si vuelves a subir el mismo archivo, los movimientos repetidos se ignoran. También acepta el Excel de retiros para facturar por mandato (original u organizado): se carga con el modelo de mandato.
           </p>
         </div>
       )}
