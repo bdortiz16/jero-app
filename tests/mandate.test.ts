@@ -65,4 +65,14 @@ describe("facturación por mandato", () => {
     expect(r.rows[0]).toMatchObject({ identificationRaw: "9001234568", identification: "900123456", checkDigit: "8", personType: "Company", amount: 1_000_000, fila: 7 });
     expect(r.rows[1].beneficiary).toBe("");
   });
+
+  it("completa el nombre de un retiro con el de otro retiro del mismo titular", () => {
+    const d = new Date(Date.UTC(2026, 10, 3, 9, 0, 0));
+    const r = parseMandateSheets([{ sheet: "Retiros", data: [
+      ["Cuenta", "Fecha", "Beneficiario", "Tipo doc.", "Documento", "Valor pagado COP", "Fila en archivo de retiros", "Tipo"],
+      ["C3", d, "(falta nombre)", "cedula ciudadania", "1000000003", 100, 1, "Falta el nombre"],
+      ["C3", d, "PERSONA DE PRUEBA", "cedula ciudadania", "1000000003", 200, 2, "Tercero"],
+    ] }]);
+    expect(r.rows.map((x) => x.beneficiary)).toEqual(["PERSONA DE PRUEBA", "PERSONA DE PRUEBA"]);
+  });
 });

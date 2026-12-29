@@ -118,5 +118,10 @@ export function parseMandateSheets(sheets: { sheet: string; data: unknown[][] }[
     }
     break;
   }
+  // Un retiro sin nombre cuyo titular sí trae el nombre en otro retiro del archivo (mismo documento):
+  // se completa con ese nombre para poder crear al tercero en Siigo.
+  const known = new Map<string, string>();
+  for (const r of out.rows) if (r.beneficiary && !known.has(r.identification)) known.set(r.identification, r.beneficiary);
+  for (const r of out.rows) if (!r.beneficiary && known.has(r.identification)) r.beneficiary = known.get(r.identification)!;
   return out;
 }
