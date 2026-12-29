@@ -73,7 +73,7 @@ export async function runJobSlice(jobId: number): Promise<{ continue: boolean }>
   const names = new Map(
     (
       await db
-        .select({ id: schema.movements.id, name: schema.movements.customerName, company: schema.movements.company, amount: schema.movements.amount })
+        .select({ id: schema.movements.id, name: schema.movements.customerName, company: schema.movements.company, amount: schema.movements.amount, modelId: schema.movements.modelId })
         .from(schema.movements)
         .where(inArray(schema.movements.id, job.itemIds.slice(cursor, cursor + 400).length ? job.itemIds.slice(cursor, cursor + 400) : [-1]))
     ).map((m) => [m.id, m]),
@@ -142,7 +142,10 @@ export async function runJobSlice(jobId: number): Promise<{ continue: boolean }>
       if (status === "running") status = saved;
     }
   };
-  await Promise.all(Array.from({ length: PARALLEL }, worker));
+  // Facturas de mandato: todas van al mismo cliente y Siigo rechaza dos a la vez ("duplicated_document ...
+  // duplicate requests simultaneously"), así que se envían de a una.
+  const parallel = [...names.values()].some((m) => m.modelId) ? 1 : PARALLEL;
+  await Promise.all(Array.from({ length: parallel }, worker));
   await save([], true);
   return { continue: status === "running" && cursor < job.itemIds.length };
 }

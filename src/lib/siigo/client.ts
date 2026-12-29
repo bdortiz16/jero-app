@@ -43,6 +43,8 @@ export interface SiigoApi {
   createCustomer(body: SiigoCustomerRequest): Promise<SiigoCustomer>;
   createInvoice(body: SiigoInvoiceRequest, idempotencyKey?: string): Promise<SiigoInvoiceResponse>;
   getInvoice(id: string): Promise<SiigoInvoiceResponse>;
+  /** Facturas de un cliente en un rango de fechas (para comprobar si una ya quedó creada). */
+  searchInvoices(customerIdentification: string, dateStart: string, dateEnd: string, page?: number): Promise<SiigoPaged<SiigoInvoiceResponse>>;
   /** PDF de la factura generado por Siigo (null si Siigo no lo entrega). */
   invoicePdf(id: string): Promise<Uint8Array | null>;
 }
@@ -102,15 +104,16 @@ export class SiigoClient implements SiigoApi {
         retried401 = true;
         continue;
       }
-      // Límite de peticiones: esperamos y reintentamos unas pocas veces.
-      if (res.status === 429 && attempt < 3) {
-        const wait = Number(res.headers.get("retry-after")) * 1000 || 2000 * 2 ** attempt;
-        await new Promise((r) => setTimeout(r, Math.min(wait, 15_000)));
-        continue;
-      }
       if (!res.ok) {
         const errBody = await safeJson(res);
         const message = describe(errBody) || `Siigo respondió ${res.status} ${res.statusText}`;
+        // Límite de peticiones ("requests_limit: Rate limit is exceeded. Try again in 30 seconds"): la petición
+        // no se procesó; se espera lo que Siigo pide y se reintenta (antes se esperaba poco y se marcaba error).
+        if ((res.status === 429 || /requests_limit|rate limit/i.test(message)) && attempt < 5) {
+          const secs = Number(res.headers.get("retry-after")) || Number(/(\d+)\s*seconds?/i.exec(message)?.[1]) || 5 * (attempt + 1);
+          await new Promise((r) => setTimeout(r, Math.min(secs + 1, 35) * 1000));
+          continue;
+        }
         // Caída temporal de Siigo (ej. "The Documents service is currently unavailable"): la petición no se
         // procesó, así que se reintenta unas veces con espera antes de darla por fallida.
         if (isSiigoUnavailable(res.status, message)) {
@@ -176,6 +179,10 @@ export class SiigoClient implements SiigoApi {
   }
   getInvoice(id: string) {
     return this.request<SiigoInvoiceResponse>("GET", `/v1/invoices/${encodeURIComponent(id)}`);
+  }
+  searchInvoices(customerIdentification: string, dateStart: string, dateEnd: string, page = 1) {
+    const q = new URLSearchParams({ customer_identification: customerIdentification, date_start: dateStart, date_end: dateEnd, page: String(page), page_size: "100" });
+    return this.request<SiigoPaged<SiigoInvoiceResponse>>("GET", `/v1/invoices?${q}`);
   }
   async invoicePdf(id: string) {
     // Siigo responde { id, base64 } con el PDF codificado.

@@ -95,6 +95,8 @@ async function ensureCustomer(siigo: SiigoApi, m: Movement, defaults: SiigoDefau
  */
 export async function emitMovement(movementId: number, userId: string): Promise<string> {
   const db = await getDb();
+  // El error del intento anterior (se borra al reclamar): decide si hay que buscar en Siigo antes de crear.
+  const previousError = (await db.query.movements.findFirst({ where: eq(schema.movements.id, movementId), columns: { error: true } }))?.error ?? "";
   // Reclamo atómico: evita doble emisión por doble clic o dos usuarios a la vez.
   const [m] = await db
     .update(schema.movements)
@@ -229,7 +231,27 @@ export async function emitMovement(movementId: number, userId: string): Promise<
     await db.update(schema.movements).set({ invoiceId: inv.id }).where(eq(schema.movements.id, m.id));
 
     try {
-      const res = await siigo.createInvoice(toSiigoRequest(built.payload), `jero-invoice-${inv.id}`);
+      const request = toSiigoRequest(built.payload);
+      const findIt = () => findExistingInvoice(siigo, invoiceCustomerId, built.payload.date, built.payload.observations ?? "", built.total);
+      // Un reintento después de una respuesta dudosa de Siigo (duplicado, límite, caída): la factura pudo haber
+      // quedado creada; se busca antes de crear otra para no facturar dos veces el mismo retiro.
+      let res = DOUBTFUL.test(previousError) ? await findIt().catch(() => null) : null;
+      if (!res) {
+        try {
+          res = await siigo.createInvoice(request, `jero-invoice-${inv.id}`);
+        } catch (e) {
+          // "duplicated_document ... duplicate requests simultaneously": Siigo choca con dos facturas al mismo
+          // tiempo (en mandato todas van al mismo cliente) o la factura ya quedó creada. Primero se busca; si
+          // no está, se espera y se intenta una vez más.
+          if (!/duplicated_document/i.test((e as Error).message)) throw e;
+          await sleep(4000);
+          res = await findIt();
+          if (!res) {
+            await sleep(4000);
+            res = (await findIt()) ?? (await siigo.createInvoice(request, `jero-invoice-${inv.id}-r1`));
+          }
+        }
+      }
       await db
         .update(schema.invoices)
         .set({
@@ -252,6 +274,9 @@ export async function emitMovement(movementId: number, userId: string): Promise<
       if (mandante && /document_settings|stamp\.send/i.test(msg)) {
         throw await fail(`El comprobante de factura de Siigo no tiene activo «Manejar terceros por ítem», que la factura de mandato necesita para poner el tercero en la línea. Actívalo en Siigo Nube (Configuración → Comprobantes → factura electrónica) y vuelve a emitir. Detalle: ${msg}`);
       }
+      if (/duplicated_document/i.test(msg)) {
+        throw await fail(`Siigo respondió que la factura ya existe (duplicated_document) y no se encontró en Siigo. Revisa en Siigo si quedó creada antes de reintentar. Detalle: ${msg}`);
+      }
       throw await fail(`Siigo rechazó la factura: ${msg}`);
     }
   } catch (e) {
@@ -260,4 +285,25 @@ export async function emitMovement(movementId: number, userId: string): Promise<
     if (current?.status === "emitiendo") await fail((e as Error).message);
     throw e;
   }
+}
+
+/** Respuestas de Siigo tras las que una factura pudo quedar creada aunque se marcara error. */
+const DOUBTFUL = /duplicated_document|requests_limit|rate limit|No se pudo conectar|no está disponible/i;
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Busca en Siigo una factura ya creada para este movimiento: mismo cliente, misma fecha, mismas
+ * observaciones (llevan el número de fila/movimiento, únicas por movimiento) y mismo total.
+ */
+export async function findExistingInvoice(siigo: SiigoApi, customerId: string, date: string, observations: string, total: number) {
+  const obs = observations.replace(/\s+/g, " ").trim();
+  if (!obs) return null;
+  for (let page = 1; page <= 10; page++) {
+    const r = await siigo.searchInvoices(customerId, date, date, page);
+    const hit = r.results.find((i) => (i.observations ?? "").replace(/\s+/g, " ").trim() === obs && Math.abs(Number(i.total) - total) < 1);
+    if (hit) return hit;
+    if (r.results.length < (r.pagination?.page_size ?? 100)) break;
+  }
+  return null;
 }

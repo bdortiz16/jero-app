@@ -133,6 +133,8 @@ export type SiigoInvoiceResponse = {
   stamp?: { status?: string; cufe?: string; observations?: string; errors?: string };
   mail?: { status?: string; observations?: string };
   metadata?: { created: string };
+  observations?: string;
+  customer?: { identification?: string };
 };
 
 export type SiigoErrorBody = {

@@ -115,10 +115,23 @@ export class SiigoMock implements SiigoApi {
       stamp: body.stamp?.send ? { status: "Accepted", cufe: crypto.randomUUID().replace(/-/g, "") } : { status: "Draft" },
       mail: { status: body.mail?.send ? "sent" : "not_sent" },
       metadata: { created: new Date().toISOString() },
+      observations: body.observations,
+      customer: { identification: body.customer.identification },
     };
     state.invoices.set(id, inv);
     if (key) state.keys.set(key, id);
+    // Prueba local del caso real de Siigo: crea la factura pero responde "duplicated_document".
+    if (process.env.SIIGO_MOCK_DUPLICATE && number % 3 === 0) {
+      throw new SiigoError("duplicated_document: The document already exists. This occurs if you are making duplicate requests simultaneously.", 400, {
+        Errors: [{ Code: "duplicated_document", Message: "The document already exists. This occurs if you are making duplicate requests simultaneously." }],
+      });
+    }
     return inv;
+  }
+  async searchInvoices(customerIdentification: string, dateStart: string, dateEnd: string) {
+    await delay();
+    const results = [...state.invoices.values()].filter((i) => i.customer?.identification === customerIdentification && i.date >= dateStart && i.date <= dateEnd);
+    return { pagination: { page: 1, page_size: 100, total_results: results.length }, results };
   }
   async getInvoice(id: string) {
     const inv = state.invoices.get(id);
