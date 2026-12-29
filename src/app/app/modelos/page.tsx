@@ -11,6 +11,7 @@ import { money } from "@/lib/format";
 import { ActionButton, ActionForm, Submit } from "@/components/forms";
 import { deleteModel, saveCommissionModel, syncAllFromSiigo, toggleModel } from "../actions";
 import { MANDATE_OBSERVATIONS } from "@/lib/movements-emit";
+import { MandantePicker } from "./mandante-picker";
 
 export const metadata = { title: "Modelos de negocio" };
 
@@ -226,18 +227,7 @@ export default async function ModelosPage({ searchParams }: { searchParams: Prom
                   tercero el documento de quien recibió la plata. En Siigo el comprobante debe tener activo «Manejar terceros por ítem» y el mandante
                   debe existir como cliente.
                 </p>
-                <div>
-                  <label className="label" htmlFor="mandanteId">Identificación del mandante</label>
-                  <input id="mandanteId" name="mandanteId" className="input" defaultValue={cfg.mandante?.identification ?? ""} placeholder="NIT o identificación del mandante" />
-                </div>
-                <div>
-                  <label className="label" htmlFor="mandanteShort">Nombre corto (para filtrar)</label>
-                  <input id="mandanteShort" name="mandanteShort" className="input" defaultValue={cfg.mandante?.shortName ?? ""} placeholder="Ej. MANDANTE" />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="label" htmlFor="mandanteName">Razón social del mandante</label>
-                  <input id="mandanteName" name="mandanteName" className="input" defaultValue={cfg.mandante?.name ?? ""} />
-                </div>
+                <MandantePicker initial={cfg.mandante ?? null} />
                 <div className="sm:col-span-2">
                   <label className="label" htmlFor="observationsTemplate">Observaciones de la factura</label>
                   <textarea id="observationsTemplate" name="observationsTemplate" className="input min-h-[90px] text-xs" defaultValue={cfg.observationsTemplate ?? ""} placeholder={MANDATE_OBSERVATIONS} />

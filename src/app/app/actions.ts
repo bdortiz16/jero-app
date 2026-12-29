@@ -854,3 +854,31 @@ export async function importMandateChunk(input: {
     return { error: errMsg(e) };
   }
 }
+
+/**
+ * Busca un cliente para usarlo como mandante: en los clientes de Jero (por nombre o documento) y, si se
+ * escribió un número, también directo en Siigo por identificación (el mandante debe existir allí).
+ */
+export async function searchMandante(q: string): Promise<{ results: { identification: string; name: string; inSiigo: boolean }[]; error?: string }> {
+  await requireAdmin();
+  const query = String(q ?? "").trim().slice(0, 80);
+  if (query.length < 2) return { results: [] };
+  const { nameMatches, idMatches } = await import("@/lib/search");
+  const db = await getDb();
+  const C = schema.customers;
+  const cond = or(nameMatches(C.name, query), idMatches(C.identification, query));
+  const local = cond
+    ? await db.select({ identification: C.identification, name: C.name, siigoId: C.siigoId }).from(C).where(cond).limit(10)
+    : [];
+  const results = local.map((c) => ({ identification: c.identification, name: c.name, inSiigo: Boolean(c.siigoId) }));
+  const digits = query.replace(/[^\dA-Za-z]/g, "");
+  if (/^\d{5,}$/.test(digits) && !results.some((r) => r.identification === digits)) {
+    try {
+      const sc = await (await getSiigo()).findCustomer(digits);
+      if (sc) results.unshift({ identification: sc.identification, name: (sc.commercial_name || sc.name.join(" ")).trim(), inSiigo: true });
+    } catch (e) {
+      return { results, error: `No se pudo consultar Siigo: ${errMsg(e)}` };
+    }
+  }
+  return { results };
+}
