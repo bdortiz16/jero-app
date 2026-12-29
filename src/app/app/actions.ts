@@ -817,22 +817,30 @@ export async function importMandateChunk(input: {
       modelId: model.id,
       notes: [r.account && `Cuenta ${r.account}`, r.fila && `Fila ${r.fila}`].filter(Boolean).join(" · ") || null,
     }));
+    // El mismo retiro puede venir del archivo original (NIT a veces con DV pegado, a veces sin él) o del
+    // organizado (NIT y DV aparte): se reconoce por la identificación sin DV, la fecha y el valor, no por
+    // cómo venía escrito el documento (así se colaban 7 retiros dos veces).
+    const M = schema.movements;
+    const key = (identification: string, at: Date, amount: string | number) => `${identification}|${at.getTime()}|${Number(amount).toFixed(2)}`;
+    const existing = values.length
+      ? await db
+          .select({ id: M.id, identification: M.identification, at: M.dateFrom, amount: M.amount, name: M.customerName, status: M.status })
+          .from(M)
+          .where(and(eq(M.company, values[0].company), inArray(M.identification, [...new Set(values.map((v) => v.identification))])))
+      : [];
+    const byKey = new Map(existing.map((e) => [key(e.identification, e.at!, e.amount), e]));
+    const fresh = values.filter((v) => !byKey.has(key(v.identification, v.dateFrom, v.amount)));
+    const inserted = fresh.length
+      ? (await db.insert(M).values(fresh).onConflictDoNothing().returning({ id: M.id })).length
+      : 0;
     // Si el retiro ya estaba cargado sin nombre y ahora el archivo lo trae, se completa (para poder crear
     // al tercero en Siigo); lo demás de un retiro ya cargado no se toca.
-    const M = schema.movements;
-    const inserted = values.length
-      ? (
-          await db
-            .insert(M)
-            .values(values)
-            .onConflictDoUpdate({
-              target: [M.company, M.identificationRaw, M.dateFrom, M.dateTo, M.amount],
-              set: { customerName: sql`excluded.customer_name` },
-              setWhere: sql`${M.customerName} = '' and excluded.customer_name <> '' and ${M.status} <> 'facturado'`,
-            })
-            .returning({ id: M.id })
-        ).length
-      : 0;
+    for (const v of values) {
+      const e = byKey.get(key(v.identification, v.dateFrom, v.amount));
+      if (e && !e.name && v.customerName && e.status !== "facturado") {
+        await db.update(M).set({ customerName: v.customerName }).where(eq(M.id, e.id));
+      }
+    }
     if (inserted) {
       await db
         .update(schema.movementImports)

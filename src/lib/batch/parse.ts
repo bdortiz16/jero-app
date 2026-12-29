@@ -8,8 +8,15 @@ export async function parseFile(name: string, data: ArrayBuffer, opts: { headerK
   const lower = name.toLowerCase();
   let matrix: unknown[][];
   if (lower.endsWith(".xlsx")) {
-    const { readSheet } = await import("read-excel-file/universal");
+    const { readSheet, default: readXlsxFile } = await import("read-excel-file/universal");
     matrix = (await readSheet(data)) as unknown[][];
+    // Un archivo de retiros para facturar por mandato subido aquí por error: decir dónde va.
+    if (opts.headerKey && !matrix.slice(0, 30).some((row) => row.some((c) => normalizeHeader(String(c ?? "")) === opts.headerKey))) {
+      const names = ((await readXlsxFile(data)) as { sheet: string }[]).map((x) => x.sheet.toLowerCase());
+      if (names.includes("para facturar") || names.includes("retiros")) {
+        throw new Error('Este archivo es de retiros para facturar por mandato: súbelo en "Facturación por mandato" (menú lateral), no aquí.');
+      }
+    }
   } else if (lower.endsWith(".csv") || lower.endsWith(".txt")) {
     const text = new TextDecoder("utf-8").decode(data).replace(/^\uFEFF/, "");
     const firstLine = text.split(/\r?\n/, 1)[0] ?? "";

@@ -48,4 +48,21 @@ describe("facturación por mandato", () => {
     expect(r.related).toHaveLength(1);
     expect(r.rows[0].paidAt).toBe("2026-11-03T14:29:39.000Z");
   });
+
+  it("acepta el Excel organizado (hoja Para facturar, NIT y DV aparte) y lo reconoce como el mismo retiro", () => {
+    const d = new Date(Date.UTC(2026, 10, 3, 9, 29, 39));
+    const r = parseMandateSheets([
+      { sheet: "Resumen", data: [["Resumen"], ["Concepto", "# retiros"]] },
+      { sheet: "Para facturar", data: [["Para facturar"], [], [],
+        ["#", "Cuenta", "Fecha retiro", "Beneficiario (tercero)", "Tipo doc.", "Identificación", "DV", "Persona", "Ingresos de terceros (ítem 1)", "Comisión", "Base", "IVA", "Total", "Banco", "Fila archivo", "Estado", "Nº factura"],
+        [1, "C3", d, "EMPRESA DE PRUEBA SAS", "nit", "900123456", "8", "Jurídica", 1_000_000, 6000, 5042.02, 957.98, 1_006_000, "", 7, "Lista para facturar", null],
+        [2, "C4", d, null, "cedula ciudadania", "1000000002", null, "Natural", 500_000, 3000, 2521.01, 478.99, 503_000, "", 8, "Falta el nombre", null],
+        ["", "", "", "Total (2 facturas)", "", "", "", "", 1_500_000],
+      ] },
+    ]);
+    expect(r.sheet).toBe("Para facturar");
+    expect(r.rows).toHaveLength(2);
+    expect(r.rows[0]).toMatchObject({ identificationRaw: "9001234568", identification: "900123456", checkDigit: "8", personType: "Company", amount: 1_000_000, fila: 7 });
+    expect(r.rows[1].beneficiary).toBe("");
+  });
 });

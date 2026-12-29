@@ -65,7 +65,9 @@ export function parseMandateSheets(sheets: { sheet: string; data: unknown[][] }[
   for (const { sheet, data } of sheets) {
     const start = data.slice(0, 20).findIndex((r) => {
       const h = r.map((c) => normalizeHeader(String(c ?? "")));
-      return h.includes("documento") && h.some((x) => x.startsWith("valor_pagado"));
+      // El archivo de retiros original (Documento, Valor pagado COP) o el organizado que se entrega para
+      // facturar (hoja "Para facturar": Identificación, DV, Ingresos de terceros).
+      return (h.includes("documento") || h.includes("identificacion")) && h.some((x) => x.startsWith("valor_pagado") || x.startsWith("ingresos_de_terceros"));
     });
     if (start < 0) continue;
     out.sheet = sheet;
@@ -73,20 +75,24 @@ export function parseMandateSheets(sheets: { sheet: string; data: unknown[][] }[
     const col = (pred: (h: string) => boolean) => headers.findIndex(pred);
     const c = {
       cuenta: col((h) => h === "cuenta"),
-      fecha: col((h) => h === "fecha"),
-      benef: col((h) => h === "beneficiario"),
+      fecha: col((h) => h === "fecha" || h === "fecha_retiro"),
+      benef: col((h) => h.startsWith("beneficiario")),
       tipoDoc: col((h) => h.startsWith("tipo_doc")),
-      doc: col((h) => h === "documento"),
-      valor: col((h) => h.startsWith("valor_pagado")),
+      doc: col((h) => h === "documento" || h === "identificacion"),
+      dv: col((h) => h === "dv"),
+      valor: col((h) => h.startsWith("valor_pagado") || h.startsWith("ingresos_de_terceros")),
       fila: col((h) => h.startsWith("fila")),
-      tipo: col((h) => h === "tipo"),
+      tipo: col((h) => h === "tipo" || h === "estado"),
     };
     for (const r of data.slice(start + 1)) {
       const at = (i: number) => (i >= 0 ? r[i] : null);
       const paidAt = bogotaDate(at(c.fecha));
       const amount = num(at(c.valor));
       if (!paidAt || !Number.isFinite(amount) || amount <= 0) continue;
-      const docRaw = String(at(c.doc) ?? "").trim();
+      // En el archivo organizado el NIT viene sin DV y el DV aparte: se vuelve a juntar para que sea el
+      // mismo retiro del archivo original (y no se cargue dos veces).
+      const dvCell = String(at(c.dv) ?? "").replace(/\D/g, "");
+      const docRaw = String(at(c.doc) ?? "").trim() + (dvCell.length === 1 ? dvCell : "");
       const name = String(at(c.benef) ?? "").replace(/\s+/g, " ").trim();
       const tipo = String(at(c.tipo) ?? "").trim();
       if (!docRaw.replace(/\D/g, "")) {
