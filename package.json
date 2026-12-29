@@ -23,7 +23,7 @@
     "@supabase/supabase-js": "^2.118.0",
     "drizzle-orm": "^0.45.4",
     "fflate": "^0.8.3",
-    "next": "^16.4.3",
+    "next": "^16.5.3",
     "papaparse": "^5.7.0",
     "postgres": "^3.4.9",
     "react": "^19.3.1",
