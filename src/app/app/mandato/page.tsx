@@ -8,6 +8,7 @@ import { Alert, PageHeader } from "@/components/ui";
 import { ImportMandateForm } from "./import-form";
 import { ActionButton } from "@/components/forms";
 import { fillMandateNames } from "../actions";
+import { MandateNamesForm } from "./names-form";
 
 export const metadata = { title: "Facturación por mandato" };
 
@@ -36,6 +37,12 @@ export default async function MandatoPage() {
         .groupBy(M.modelId)
     ).map((x) => [x.modelId, x.n]),
   );
+  const noNameRows = await db
+    .select({ modelId: M.modelId, identification: M.identification, personType: M.personType, n: sql<number>`count(*)::int`, total: sql<number>`coalesce(sum(${M.amount}), 0)::float8` })
+    .from(M)
+    .where(sql`${M.modelId} is not null and ${M.customerName} = '' and ${M.status} in ('pendiente', 'error')`)
+    .groupBy(M.modelId, M.identification, M.personType)
+    .orderBy(sql`count(*) desc`, M.identification);
   const canEdit = user.role !== "USUARIO";
   const st = (id: number, s: string) => stats.find((x) => x.modelId === id && x.status === s);
 
@@ -52,7 +59,7 @@ export default async function MandatoPage() {
         </Alert>
       ) : (
         <>
-          <div className="mb-6 grid gap-4 lg:grid-cols-2">
+          <div className={`mb-6 grid gap-4 ${models.length > 1 ? "lg:grid-cols-2" : ""}`}>
             {models.map((m) => {
               const pend = st(m.id, "pendiente"), err = st(m.id, "error"), ok = st(m.id, "facturado");
               const company = m.cfg.mandante!.shortName;
@@ -83,6 +90,12 @@ export default async function MandatoPage() {
                       <ActionButton action={fillMandateNames.bind(null, m.id)}>Buscar nombres faltantes</ActionButton>
                     )}
                   </div>
+                  {canEdit && (noName.get(m.id) ?? 0) > 0 && (
+                    <details className="mt-4">
+                      <summary className="cursor-pointer text-sm font-medium text-brand-700">Escribir los nombres que faltan ({noNameRows.filter((r) => r.modelId === m.id).length} documentos)</summary>
+                      <MandateNamesForm modelId={m.id} rows={noNameRows.filter((r) => r.modelId === m.id).map(({ identification, personType, n, total }) => ({ identification, personType: personType ?? "Person", n, total }))} />
+                    </details>
+                  )}
                 </div>
               );
             })}

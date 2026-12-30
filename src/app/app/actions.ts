@@ -930,3 +930,34 @@ export async function fillMandateNames(modelId: number): Promise<ActionState> {
     return { error: errMsg(e) };
   }
 }
+
+/** Guarda a mano el nombre de los beneficiarios sin nombre (por documento) en los retiros de un mandato. */
+export async function saveMandateNames(modelId: number, names: { identification: string; name: string }[]): Promise<ActionState> {
+  const user = await requireEditor();
+  try {
+    const db = await getDb();
+    const M = schema.movements;
+    let rows = 0;
+    for (const { identification, name } of names.slice(0, 500)) {
+      const clean = String(name ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+      const id = String(identification ?? "").replace(/\D/g, "");
+      if (!clean || !id) continue;
+      const r = await db
+        .update(M)
+        .set({
+          customerName: clean,
+          status: sql`case when ${M.error} like 'Tercero %Falta el nombre%' then 'pendiente' else ${M.status} end`,
+          error: sql`case when ${M.error} like 'Tercero %Falta el nombre%' then null else ${M.error} end`,
+        })
+        .where(and(eq(M.modelId, modelId), eq(M.identification, id), eq(M.customerName, ""), inArray(M.status, ["pendiente", "error"])))
+        .returning({ id: M.id });
+      rows += r.length;
+    }
+    await audit(user, "movements.save_names", { modelId, documents: names.filter((n) => n.name?.trim()).length, rows });
+    revalidatePath("/app/mandato");
+    revalidatePath("/app/movimientos");
+    return { ok: `Nombres guardados: ${rows} retiros quedaron con nombre y listos para emitir.` };
+  } catch (e) {
+    return { error: errMsg(e) };
+  }
+}
