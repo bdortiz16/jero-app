@@ -6,6 +6,8 @@ import type { CommissionModelConfig } from "@/lib/batch/commission";
 import { money } from "@/lib/format";
 import { Alert, PageHeader } from "@/components/ui";
 import { ImportMandateForm } from "./import-form";
+import { ActionButton } from "@/components/forms";
+import { fillMandateNames } from "../actions";
 
 export const metadata = { title: "Facturación por mandato" };
 
@@ -25,6 +27,15 @@ export default async function MandatoPage() {
     .from(M)
     .where(sql`${M.modelId} is not null`)
     .groupBy(M.modelId, M.status);
+  const noName = new Map(
+    (
+      await db
+        .select({ modelId: M.modelId, n: sql<number>`count(*)::int` })
+        .from(M)
+        .where(sql`${M.modelId} is not null and ${M.customerName} = '' and ${M.status} in ('pendiente', 'error')`)
+        .groupBy(M.modelId)
+    ).map((x) => [x.modelId, x.n]),
+  );
   const canEdit = user.role !== "USUARIO";
   const st = (id: number, s: string) => stats.find((x) => x.modelId === id && x.status === s);
 
@@ -61,7 +72,17 @@ export default async function MandatoPage() {
                     <div><div className="text-slate-500">Facturados</div><div className="text-xl font-semibold">{ok?.n ?? 0}</div><div className="text-xs text-slate-400">{money(ok?.total ?? 0)}</div></div>
                     <div><div className="text-slate-500">Con error</div><div className="text-xl font-semibold">{err?.n ?? 0}</div><div className="text-xs text-slate-400">{money(err?.total ?? 0)}</div></div>
                   </div>
-                  <Link href={`/app/movimientos?empresa=${encodeURIComponent(company)}`} className="btn-primary mt-4">Ver y emitir en Movimientos ({company})</Link>
+                  {(noName.get(m.id) ?? 0) > 0 && (
+                    <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                      {noName.get(m.id)} retiros sin nombre del beneficiario: sin nombre no se puede crear el tercero en Siigo.
+                    </p>
+                  )}
+                  <div className="mt-4 flex flex-wrap items-start gap-3">
+                    <Link href={`/app/movimientos?empresa=${encodeURIComponent(company)}`} className="btn-primary">Ver y emitir en Movimientos ({company})</Link>
+                    {canEdit && (noName.get(m.id) ?? 0) > 0 && (
+                      <ActionButton action={fillMandateNames.bind(null, m.id)}>Buscar nombres faltantes</ActionButton>
+                    )}
+                  </div>
                 </div>
               );
             })}

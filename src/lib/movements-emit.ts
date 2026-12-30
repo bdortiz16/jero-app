@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, ne } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import type { Movement } from "@/db/schema";
 import { effectiveDefaults, getCatalogs, getSiigo, type SiigoApi } from "./siigo";
@@ -133,6 +133,14 @@ export async function emitMovement(movementId: number, userId: string): Promise<
       if (!mc) throw await fail(`El mandante ${mandante.name} (${mandante.identification}) no existe como cliente en Siigo. Créalo en Siigo Nube y vuelve a emitir.`);
       try {
         const existing = await siigo.findCustomer(m.identification);
+        if (!existing && !m.customerName.trim()) {
+          // Sin nombre en el archivo: se busca en lo que Jero ya conoce de ese documento.
+          const known = await findKnownName(m.identification);
+          if (known) {
+            m.customerName = known;
+            await db.update(schema.movements).set({ customerName: known }).where(eq(schema.movements.id, m.id));
+          }
+        }
         if (!existing && !m.customerName.trim()) {
           throw new Error(`Falta el nombre del beneficiario ${m.identification}: no existe en Siigo y sin nombre no se puede crear. Complétalo en el archivo y vuelve a cargarlo (se actualiza el nombre), o créalo en Siigo.`);
         }
@@ -306,4 +314,33 @@ export async function findExistingInvoice(siigo: SiigoApi, customerId: string, d
     if (r.results.length < (r.pagination?.page_size ?? 100)) break;
   }
   return null;
+}
+
+/**
+ * Nombre que Jero ya conoce de una identificación (sin DV): clientes traídos de Siigo o facturados, otros
+ * movimientos (dispersión u otros retiros) y el archivo de pagos a clientes. Sirve para los retiros que
+ * llegaron sin nombre y cuyo titular no existe en Siigo.
+ */
+export async function findKnownName(identification: string): Promise<string | null> {
+  const id = identification.replace(/\D/g, "");
+  if (!id) return null;
+  const db = await getDb();
+  const clean = (x?: string | null) => {
+    const v = (x ?? "").replace(/\s+/g, " ").trim();
+    return v && !/^\(.*\)$/.test(v) ? v : null;
+  };
+  const c = await db.query.customers.findFirst({ where: eq(schema.customers.identification, id), columns: { name: true } });
+  if (clean(c?.name)) return clean(c?.name);
+  const mv = await db
+    .select({ name: schema.movements.customerName })
+    .from(schema.movements)
+    .where(and(eq(schema.movements.identification, id), ne(schema.movements.customerName, "")))
+    .limit(1);
+  if (clean(mv[0]?.name)) return clean(mv[0]?.name);
+  const w = await db
+    .select({ name: schema.withdrawals.beneficiary })
+    .from(schema.withdrawals)
+    .where(and(eq(schema.withdrawals.idKey, id), ne(schema.withdrawals.beneficiary, "")))
+    .limit(1);
+  return clean(w[0]?.name);
 }

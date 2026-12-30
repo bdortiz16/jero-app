@@ -882,3 +882,51 @@ export async function searchMandante(q: string): Promise<{ results: { identifica
   }
   return { results };
 }
+
+/**
+ * Completa el nombre de los retiros de mandato que llegaron sin él, con lo que Jero ya conoce de ese
+ * documento (clientes, otros movimientos, pagos a clientes) y, si no, con el tercero en Siigo.
+ */
+export async function fillMandateNames(modelId: number): Promise<ActionState> {
+  const user = await requireEditor();
+  try {
+    const db = await getDb();
+    const M = schema.movements;
+    const { findKnownName } = await import("@/lib/movements-emit");
+    const rows = await db
+      .select({ id: M.id, identification: M.identification })
+      .from(M)
+      .where(and(eq(M.modelId, modelId), eq(M.customerName, ""), inArray(M.status, ["pendiente", "error"])));
+    if (!rows.length) return { ok: "No hay retiros sin nombre." };
+    const siigo = await getSiigo();
+    let jero = 0, inSiigo = 0;
+    const missing: string[] = [];
+    for (const r of rows) {
+      let name = await findKnownName(r.identification);
+      if (name) jero++;
+      else {
+        const sc = await siigo.findCustomer(r.identification).catch(() => null);
+        name = sc ? (sc.commercial_name || sc.name.join(" ")).replace(/\s+/g, " ").trim() || null : null;
+        if (name) inSiigo++;
+      }
+      if (name) {
+        // Si el error era la falta de nombre, el retiro vuelve a quedar listo para emitir.
+        await db
+          .update(M)
+          .set({ customerName: name, status: sql`case when ${M.error} like 'Tercero %Falta el nombre%' then 'pendiente' else ${M.status} end`, error: sql`case when ${M.error} like 'Tercero %Falta el nombre%' then null else ${M.error} end` })
+          .where(eq(M.id, r.id));
+      } else missing.push(r.identification);
+    }
+    await audit(user, "movements.fill_names", { modelId, total: rows.length, jero, siigo: inSiigo });
+    revalidatePath("/app/mandato");
+    revalidatePath("/app/movimientos");
+    const found = jero + inSiigo;
+    return {
+      ok:
+        `Se completaron ${found} de ${rows.length} nombres (${jero} con datos de Jero, ${inSiigo} de Siigo).` +
+        (missing.length ? ` Siguen sin nombre ${missing.length}: ${[...new Set(missing)].slice(0, 15).join(", ")}${missing.length > 15 ? "…" : ""}.` : ""),
+    };
+  } catch (e) {
+    return { error: errMsg(e) };
+  }
+}
